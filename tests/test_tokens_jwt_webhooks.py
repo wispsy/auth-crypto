@@ -1,0 +1,205 @@
+"""Tests for TokenSigner, JWT encode/decode, and webhook signing."""
+
+import base64
+import json
+import time
+import unittest
+from unittest.mock import patch
+
+from auth_crypto.errors import (
+    ExpiredTokenError,
+    InvalidClaimError,
+    InvalidKeyError,
+    InvalidSignatureError,
+    InvalidTokenError,
+    NotYetValidError,
+    UnsupportedAlgorithmError,
+)
+from auth_crypto.hkdf import Keyring
+from auth_crypto.jwt import decode_jwt, encode_jwt, peek_jwt_header
+from auth_crypto.tokens import TokenSigner
+from auth_crypto.webhooks import sign_webhook, verify_webhook
+
+
+def _b64u(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+class TokenSignerTests(unittest.TestCase):
+    def test_roundtrip_and_domain_separation(self) -> None:
+        signer = TokenSigner(b"master-secret", salt="session")
+        other = TokenSigner(b"master-secret", salt="csrf")
+        token = signer.dumps({"uid": "usr_123", "roles": ["admin"]})
+        self.assertEqual(signer.loads(token, max_age=60), {"uid": "usr_123", "roles": ["admin"]})
+        with self.assertRaises(InvalidSignatureError):
+            other.loads(token, max_age=60)
+
+    def test_expiration_future_and_tampering(self) -> None:
+        signer = TokenSigner(b"master-secret", salt="session")
+        with patch("auth_crypto.tokens.time.time", return_value=1_700_000_000):
+            token = signer.dumps({"ok": True})
+
+        with patch("auth_crypto.tokens.time.time", return_value=1_700_000_061):
+            with self.assertRaises(ExpiredTokenError):
+                signer.loads(token, max_age=60)
+            self.assertEqual(signer.loads(token, max_age=60, leeway=5), {"ok": True})
+
+        with patch("auth_crypto.tokens.time.time", return_value=1_699_999_900):
+            with self.assertRaises(NotYetValidError):
+                signer.loads(token, max_age=60)
+
+        p, ts, sig = token.split(".")
+        tampered = f"{_b64u(b'{\"ok\":false}')}.{ts}.{sig}"
+        with self.assertRaises(InvalidSignatureError):
+            signer.loads(tampered)
+
+        with self.assertRaises(InvalidTokenError):
+            signer.loads("not-three-parts")
+
+        with self.assertRaises(InvalidKeyError):
+            TokenSigner(b"")
+
+
+class JWTTests(unittest.TestCase):
+    def test_jwt_encode_decode_and_rotation(self) -> None:
+        ring = Keyring(active_id="k2", keys={"k1": b"old-secret", "k2": b"new-secret"})
+        now = int(time.time())
+        token = encode_jwt(
+            {"sub": "usr_123", "exp": now + 300, "iss": "wispsy", "aud": ["api", "web"]},
+            ring.derive("jwt"),
+            alg="HS384",
+            kid=ring.active_id,
+        )
+        self.assertEqual(peek_jwt_header(token), {"alg": "HS384", "typ": "JWT", "kid": "k2"})
+        claims = decode_jwt(
+            token,
+            ring.resolver("jwt"),
+            algorithms=("HS256", "HS384"),
+            issuer="wispsy",
+            audience="web",
+        )
+        self.assertEqual(claims["sub"], "usr_123")
+
+        # Retired key k1 still verifies during rotation window
+        old_token = encode_jwt(
+            {"sub": "usr_1", "exp": now + 60},
+            ring.derive("jwt", kid="k1"),
+            kid="k1",
+        )
+        self.assertEqual(decode_jwt(old_token, ring.resolver("jwt"))["sub"], "usr_1")
+
+    def test_jwt_rejects_alg_none_disallowed_alg_and_crit(self) -> None:
+        now = int(time.time())
+        key = b"super-secret-key"
+        none_hdr = _b64u(json.dumps({"alg": "none", "typ": "JWT"}).encode())
+        payload = _b64u(json.dumps({"sub": "1", "exp": now + 60}).encode())
+        none_token = f"{none_hdr}.{payload}."
+        with self.assertRaises(UnsupportedAlgorithmError):
+            decode_jwt(none_token, key)
+
+        hs512 = encode_jwt({"sub": "1", "exp": now + 60}, key, alg="HS512")
+        with self.assertRaises(UnsupportedAlgorithmError):
+            decode_jwt(hs512, key, algorithms=("HS256",))
+
+        crit_hdr = _b64u(json.dumps({"alg": "HS256", "crit": ["exp"]}).encode())
+        with self.assertRaises(InvalidTokenError):
+            decode_jwt(f"{crit_hdr}.{payload}.sig", key)
+
+        with self.assertRaises(UnsupportedAlgorithmError):
+            decode_jwt(hs512, key, algorithms=())
+
+    def test_jwt_claims_validation(self) -> None:
+        key = b"super-secret-key"
+        now = 1_700_000_000
+        with patch("auth_crypto.jwt.time.time", return_value=now):
+            expired = encode_jwt({"exp": now}, key)
+            with self.assertRaises(ExpiredTokenError):
+                decode_jwt(expired, key)
+            self.assertEqual(decode_jwt(expired, key, leeway=1), {"exp": now})
+
+            future = encode_jwt({"exp": now + 100, "nbf": now + 10}, key)
+            with self.assertRaises(NotYetValidError):
+                decode_jwt(future, key)
+
+            no_exp = encode_jwt({"sub": "1"}, key)
+            with self.assertRaises(InvalidClaimError):
+                decode_jwt(no_exp, key)
+            self.assertEqual(decode_jwt(no_exp, key, require=()), {"sub": "1"})
+
+            bool_exp = encode_jwt({"exp": True}, key)
+            with self.assertRaises(InvalidClaimError):
+                decode_jwt(bool_exp, key)
+
+            bad_aud = encode_jwt({"exp": now + 60, "aud": "other"}, key)
+            with self.assertRaises(InvalidClaimError):
+                decode_jwt(bad_aud, key, audience="api")
+
+
+class WebhookTests(unittest.TestCase):
+    def test_sign_verify_rotation_and_replay_window(self) -> None:
+        payload = b'{"event":"invoice.paid"}'
+        with patch("auth_crypto.webhooks.time.time", return_value=1_700_000_000):
+            header = sign_webhook(payload, b"old-secret")
+            self.assertTrue(header.startswith("t=1700000000,v1="))
+
+        with patch("auth_crypto.webhooks.time.time", return_value=1_700_000_100):
+            self.assertTrue(verify_webhook(payload, header, [b"new-secret", b"old-secret"]))
+            self.assertFalse(verify_webhook(payload, header, b"wrong-secret"))
+            self.assertFalse(verify_webhook(b'{"event":"tampered"}', header, b"old-secret"))
+
+        with patch("auth_crypto.webhooks.time.time", return_value=1_700_000_400):
+            self.assertFalse(verify_webhook(payload, header, b"old-secret", tolerance=300))
+
+    def test_optional_request_context_binding(self) -> None:
+        payload = b"body"
+        with patch("auth_crypto.webhooks.time.time", return_value=1_700_000_000):
+            header = sign_webhook(
+                payload,
+                b"webhook-secret",
+                method="post",
+                path="/webhooks/stripe",
+            )
+            self.assertTrue(
+                verify_webhook(
+                    payload,
+                    header,
+                    b"webhook-secret",
+                    method="POST",
+                    path="/webhooks/stripe",
+                )
+            )
+            self.assertFalse(
+                verify_webhook(
+                    payload,
+                    header,
+                    b"webhook-secret",
+                    method="PUT",
+                    path="/webhooks/stripe",
+                )
+            )
+            self.assertFalse(
+                verify_webhook(
+                    payload,
+                    header,
+                    b"webhook-secret",
+                    method="POST",
+                    path="/webhooks/other",
+                )
+            )
+            self.assertFalse(verify_webhook(payload, header, b"webhook-secret"))
+
+    def test_multi_signature_header_and_malformed_inputs(self) -> None:
+        payload = b"hello"
+        with patch("auth_crypto.webhooks.time.time", return_value=1_700_000_000):
+            sig_header = sign_webhook(payload, b"active")
+            sig_val = sig_header.split(",", 1)[1]
+            combined = f"t=1700000000,v0=deadbeef,{sig_val},v1={'0'*64}"
+            self.assertTrue(verify_webhook(payload, combined, b"active"))
+            self.assertFalse(verify_webhook(payload, "t=notanint,v1=" + "0" * 64, b"active"))
+            self.assertFalse(verify_webhook(payload, "v1=" + "0" * 64, b"active"))
+        with self.assertRaises(InvalidKeyError):
+            verify_webhook(payload, sig_header, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
