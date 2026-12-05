@@ -78,9 +78,12 @@ def _parse_header(header: str, *, version: str) -> tuple[int, list[str]] | None:
         key = key.strip()
         val = val.strip()
         if key == "t":
-            if timestamp is not None or not val.isdigit():
+            if timestamp is not None or not val.isdecimal():
                 return None
-            timestamp = int(val)
+            try:
+                timestamp = int(val)
+            except ValueError:
+                return None
         elif key == version:
             if len(val) != _SHA256_HEX_LEN:
                 return None

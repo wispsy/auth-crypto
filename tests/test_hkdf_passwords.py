@@ -1,6 +1,7 @@
 """Tests for HKDF, Keyring, and password hashing."""
 
 import unittest
+from unittest.mock import patch
 
 from auth_crypto.errors import (
     InvalidKeyError,
@@ -166,6 +167,39 @@ class PasswordHasherTests(unittest.TestCase):
         self.assertFalse(
             capped_pbkdf2.verify("pw", f"$pbkdf2-sha256$i=1000$c2FsdHNhbHQ${big_digest}")
         )
+
+    def test_password_record_size_boundaries_round_trip(self) -> None:
+        for salt_bytes, dklen in ((8, 16), (1024, 128)):
+            with self.subTest(salt_bytes=salt_bytes, dklen=dklen):
+                hasher = PasswordHasher(algorithm="pbkdf2_sha256", iterations=1000, salt_bytes=salt_bytes, dklen=dklen)
+                encoded = hasher.hash("test passphrase")
+                self.assertTrue(hasher.verify("test passphrase", encoded))
+                self.assertFalse(hasher.needs_rehash(encoded))
+
+        for kwargs in ({"salt_bytes": 7}, {"salt_bytes": 1025}, {"dklen": 15}, {"dklen": 129}):
+            with self.subTest(**kwargs):
+                with self.assertRaises(ValueError):
+                    PasswordHasher(**kwargs)
+
+    def test_password_record_size_validation_precedes_decoding_and_hashing(self) -> None:
+        hasher = PasswordHasher(algorithm="pbkdf2_sha256", iterations=1000)
+        _, algorithm, params, salt, digest = hasher.hash("test passphrase").split("$")
+        invalid_records = (
+            f"${algorithm}${params}$YQ${digest}",
+            f"${algorithm}${params}${salt}$YQ",
+            f"${algorithm}${params}${salt}${'A' * 172}",
+        )
+        with patch("auth_crypto.passwords.hashlib.pbkdf2_hmac") as kdf:
+            for encoded in invalid_records:
+                self.assertFalse(hasher.verify("test passphrase", encoded))
+                self.assertTrue(hasher.needs_rehash(encoded))
+            kdf.assert_not_called()
+
+        oversized_record = f"${algorithm}${params}${salt}${'A' * 2048}"
+        with patch("auth_crypto.passwords._phc_b64_decode") as decode:
+            self.assertFalse(hasher.verify("test passphrase", oversized_record))
+            self.assertTrue(hasher.needs_rehash(oversized_record))
+            decode.assert_not_called()
 
 
 if __name__ == "__main__":

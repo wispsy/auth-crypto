@@ -63,6 +63,33 @@ class TokenSignerTests(unittest.TestCase):
 
 
 class JWTTests(unittest.TestCase):
+    def test_pyjwt_hs256_wire_compatibility(self) -> None:
+        key = b"jwt-interop-test-key-with-32-bytes"
+        claims = {
+            "sub": "1",
+            "username": "fixture",
+            "tok_uuid": "fixture-generation",
+            "iat": 1_700_000_000,
+            "exp": 1_702_592_000,
+        }
+        # Generated with PyJWT 2.15.1 using the same key and claims.
+        pyjwt_token = (
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
+            "eyJzdWIiOiIxIiwidXNlcm5hbWUiOiJmaXh0dXJlIiwidG9rX3V1aWQiOiJmaXh0dXJlLWdlbmVyYXRpb24iLCJpYXQiOjE3MDAwMDAwMDAsImV4cCI6MTcwMjU5MjAwMH0."
+            "d6LvBbl2ILnIIPqK0p-pZWwJEDLFy6tMXkj7CQUL0e0"
+        )
+        self.assertEqual(encode_jwt(claims, key), pyjwt_token)
+        with patch("auth_crypto.jwt.time.time", return_value=claims["iat"] + 1):
+            decoded = decode_jwt(pyjwt_token, key, require=("sub", "tok_uuid", "iat", "exp"), verify_iat=True)
+        self.assertEqual(decoded, claims)
+
+    def test_jwt_json_parser_limits_raise_invalid_token(self) -> None:
+        token = encode_jwt({"exp": 1_702_592_000}, b"k" * 32)
+        for error in (ValueError("integer limit"), RecursionError("nesting limit")):
+            with self.subTest(error=type(error)), patch("auth_crypto.jwt.json.loads", side_effect=error):
+                with self.assertRaisesRegex(InvalidTokenError, "Malformed JWT header"):
+                    decode_jwt(token, b"k" * 32)
+
     def test_jwt_encode_decode_and_rotation(self) -> None:
         ring = Keyring(active_id="k2", keys={"k1": b"old-secret", "k2": b"new-secret"})
         now = int(time.time())
@@ -153,9 +180,10 @@ class JWTTests(unittest.TestCase):
         with self.assertRaises(InvalidTokenError):
             decode_jwt(hs512, key64, algorithms=("HS256",))
 
-        crit_hdr = _b64u(json.dumps({"alg": "HS256", "crit": ["exp"]}).encode())
-        with self.assertRaises(InvalidTokenError):
-            decode_jwt(f"{crit_hdr}.{payload}.sig", key32)
+        for critical in (["exp"], [], None):
+            crit_hdr = _b64u(json.dumps({"alg": "HS256", "crit": critical}).encode())
+            with self.subTest(critical=critical), self.assertRaisesRegex(InvalidTokenError, "critical header"):
+                decode_jwt(f"{crit_hdr}.{payload}.sig", key32)
 
         with self.assertRaises(UnsupportedAlgorithmError):
             decode_jwt(hs512, key64, algorithms=())
@@ -185,6 +213,11 @@ class JWTTests(unittest.TestCase):
             bad_aud = encode_jwt({"exp": now + 60, "aud": "other"}, key)
             with self.assertRaises(InvalidClaimError):
                 decode_jwt(bad_aud, key, audience="api")
+
+            for name in ("exp", "nbf", "iat"):
+                claims = {"exp": now + 100, name: 10**400}
+                with self.subTest(claim=name), self.assertRaisesRegex(InvalidClaimError, name):
+                    decode_jwt(encode_jwt(claims, key), key, verify_iat=True)
 
 
 class WebhookTests(unittest.TestCase):
@@ -248,6 +281,7 @@ class WebhookTests(unittest.TestCase):
             combined = f"t=1700000000,v0=deadbeef,{sig_val},v1={'0'*64}"
             self.assertTrue(verify_webhook(payload, combined, b"active"))
             self.assertFalse(verify_webhook(payload, "t=notanint,v1=" + "0" * 64, b"active"))
+            self.assertFalse(verify_webhook(payload, f"t=1²,{sig_val}", b"active"))
             self.assertFalse(verify_webhook(payload, "v1=" + "0" * 64, b"active"))
         with self.assertRaises(InvalidKeyError):
             verify_webhook(payload, sig_header, [])

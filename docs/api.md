@@ -30,6 +30,7 @@ All public symbols are re-exported from the top-level `auth_crypto` package.
   - `.hash(password: str | bytes) -> str`
   - `.verify(password: str | bytes, encoded: str) -> bool`
   - `.needs_rehash(encoded: str) -> bool`
+- Password records support salts from 8 to 1024 bytes and digests from 16 bytes up to `max_dklen`. Verification rejects records outside these limits before running the KDF.
 - Convenience wrappers using default `PasswordHasher()`:
   - `hash_password(password: str | bytes) -> str`
   - `verify_password(password: str | bytes, encoded: str) -> bool`
@@ -41,6 +42,8 @@ All public symbols are re-exported from the top-level `auth_crypto` package.
 - `decode_jwt(token, key, *, algorithms=("HS256",), leeway=0, issuer=None, audience=None, require=("exp",), verify_exp=True, verify_nbf=True, verify_iat=False) -> dict[str, Any]`
 - `peek_jwt_header(token: str) -> dict[str, Any]`
 
+`decode_jwt` rejects JWTs containing a `crit` header. Malformed JWTs, including invalid time claims, raise `InvalidTokenError` or one of its subclasses.
+
 ## Signed Tokens (`auth_crypto.tokens`)
 
 - `TokenSigner(secret: bytes, salt: str = "token", digest: str = "sha256")`
@@ -51,6 +54,8 @@ All public symbols are re-exported from the top-level `auth_crypto` package.
 
 - `sign_webhook(payload: bytes, secret: bytes, *, timestamp: int | None = None, version: str = "v1", method: str | None = None, path: str | None = None) -> str`
 - `verify_webhook(payload: bytes, header: str, secret: bytes | Sequence[bytes], *, tolerance: int = 300, version: str = "v1", method: str | None = None, path: str | None = None, future_leeway: int = 60) -> bool`
+
+`verify_webhook` returns `False` for malformed signature headers, including invalid timestamps.
 
 When `method` and/or `path` are omitted, the canonical input is `f"{timestamp}.".encode("ascii") + payload`. When either is provided, a length-prefixed request context prefix is bound before `payload`.
 

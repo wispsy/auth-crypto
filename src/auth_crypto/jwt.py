@@ -54,7 +54,7 @@ def _decode_json_segment(segment: str, *, label: str) -> dict[str, Any]:
     raw = b64url_decode(segment)
     try:
         parsed = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise InvalidTokenError(f"Malformed JWT {label}") from exc
     if not isinstance(parsed, dict):
         raise InvalidTokenError(f"JWT {label} must be a JSON object")
@@ -72,9 +72,15 @@ def _split_jwt(token: str) -> tuple[str, str, str]:
 
 def _numeric_claim(payload: Mapping[str, Any], name: str) -> float:
     value = payload[name]
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-        raise InvalidClaimError(f"JWT claim {name!r} must be a finite number")
-    return float(value)
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            number = float(value)
+        except OverflowError:
+            pass
+        else:
+            if math.isfinite(number):
+                return number
+    raise InvalidClaimError(f"JWT claim {name!r} must be a finite number")
 
 
 def _validate_algorithms(algorithms: Sequence[JWTAlg]) -> frozenset[str]:
@@ -167,7 +173,7 @@ def decode_jwt(
     header_seg, payload_seg, sig_seg = _split_jwt(token)
     header = _decode_json_segment(header_seg, label="header")
 
-    if "crit" in header and header["crit"]:
+    if "crit" in header:
         raise InvalidTokenError("Unsupported critical header extension ('crit')")
 
     alg = header.get("alg")
