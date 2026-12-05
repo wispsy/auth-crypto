@@ -10,7 +10,9 @@ from typing import Any, Literal
 from ._codec import b64url_decode, b64url_encode, require_non_empty_bytes, resolve_hmac_digest
 from .errors import (
     ExpiredTokenError,
+    InvalidAlgorithmError,
     InvalidClaimError,
+    InvalidKeyError,
     InvalidSignatureError,
     InvalidTokenError,
     NotYetValidError,
@@ -25,6 +27,13 @@ _JWT_DIGESTS: dict[str, str] = {
     "HS256": "sha256",
     "HS384": "sha384",
     "HS512": "sha512",
+}
+
+# RFC 7518 Section 3.2: HMAC key length MUST be >= hash output size.
+_JWT_MIN_KEY_BYTES: dict[str, int] = {
+    "HS256": 32,
+    "HS384": 48,
+    "HS512": 64,
 }
 
 
@@ -92,6 +101,9 @@ def encode_jwt(
     if digest_name is None:
         raise UnsupportedAlgorithmError(f"Unsupported JWT algorithm: {alg!r}")
     key_bytes = require_non_empty_bytes(key, name="key")
+    min_key_bytes = _JWT_MIN_KEY_BYTES[alg]
+    if len(key_bytes) < min_key_bytes:
+        raise InvalidKeyError(f"Key for {alg} must be at least {min_key_bytes} bytes")
     if not isinstance(payload, Mapping):
         raise TypeError("payload must be a mapping")
 
@@ -145,6 +157,13 @@ def decode_jwt(
     if isinstance(require, (str, bytes)):
         raise TypeError("require must be a sequence of claim names")
 
+    static_key: bytes | None = None
+    if not callable(key):
+        static_key = require_non_empty_bytes(key, name="key")
+        min_allowed = min(_JWT_MIN_KEY_BYTES[a] for a in allowed_algs)
+        if len(static_key) < min_allowed:
+            raise InvalidKeyError(f"Key must be at least {min_allowed} bytes for allowed algorithms")
+
     header_seg, payload_seg, sig_seg = _split_jwt(token)
     header = _decode_json_segment(header_seg, label="header")
 
@@ -153,16 +172,25 @@ def decode_jwt(
 
     alg = header.get("alg")
     if not isinstance(alg, str) or alg not in allowed_algs:
-        raise UnsupportedAlgorithmError(f"JWT algorithm {alg!r} is not allowed")
+        raise InvalidAlgorithmError(f"JWT algorithm {alg!r} is not allowed")
 
     kid = header.get("kid")
     if kid is not None and not isinstance(kid, str):
         raise InvalidTokenError("JWT 'kid' header must be a string")
 
-    resolved_key = key(kid) if callable(key) else key
-    key_bytes = require_non_empty_bytes(resolved_key, name="key")
-
     sig = b64url_decode(sig_seg)
+    min_key_bytes = _JWT_MIN_KEY_BYTES[alg]
+    if static_key is not None:
+        key_bytes = static_key
+    else:
+        try:
+            resolved_key = key(kid)
+            key_bytes = require_non_empty_bytes(resolved_key, name="key")
+        except (InvalidKeyError, KeyError) as exc:
+            raise InvalidTokenError("Unable to resolve verification key for token") from exc
+    if len(key_bytes) < min_key_bytes:
+        raise InvalidTokenError(f"Verification key for {alg} must be at least {min_key_bytes} bytes")
+
     _, factory = resolve_hmac_digest(_JWT_DIGESTS[alg])
     signing_input = f"{header_seg}.{payload_seg}".encode("ascii")
     expected_sig = hmac.new(key_bytes, signing_input, factory).digest()

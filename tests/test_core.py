@@ -9,6 +9,7 @@ from auth_crypto.digest import blake2b_hex, file_digest, sha256_hex
 from auth_crypto.errors import (
     AuthCryptoError,
     ExpiredTokenError,
+    InvalidAlgorithmError,
     InvalidClaimError,
     InvalidKeyError,
     InvalidSignatureError,
@@ -36,6 +37,8 @@ class ErrorsTests(unittest.TestCase):
         self.assertTrue(issubclass(ExpiredTokenError, InvalidTokenError))
         self.assertTrue(issubclass(NotYetValidError, InvalidTokenError))
         self.assertTrue(issubclass(UnsupportedAlgorithmError, AuthCryptoError))
+        self.assertTrue(issubclass(InvalidAlgorithmError, InvalidTokenError))
+        self.assertTrue(issubclass(InvalidAlgorithmError, UnsupportedAlgorithmError))
         self.assertTrue(issubclass(PasswordTooLongError, AuthCryptoError))
 
 

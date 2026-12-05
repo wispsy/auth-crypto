@@ -81,6 +81,10 @@ class HKDFTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             ring.keys["k3"] = b"x"  # type: ignore[index]
 
+        rendered = repr(ring)
+        self.assertNotIn("old-master-secret", rendered)
+        self.assertNotIn("new-master-secret", rendered)
+
     def test_keyring_validation(self) -> None:
         with self.assertRaises(InvalidKeyError):
             Keyring(active_id="missing", keys={"k1": b"secret"})
@@ -91,7 +95,7 @@ class HKDFTests(unittest.TestCase):
 class PasswordHasherTests(unittest.TestCase):
     def test_default_scrypt_roundtrip_and_needs_rehash(self) -> None:
         encoded = hash_password("correct-horse-battery-staple")
-        self.assertTrue(encoded.startswith("$scrypt$n=16384,r=8,p=1$"))
+        self.assertTrue(encoded.startswith("$scrypt$n=16384,r=8,p=5$"))
         self.assertTrue(verify_password("correct-horse-battery-staple", encoded))
         self.assertFalse(verify_password("wrong-password", encoded))
         self.assertFalse(password_needs_rehash(encoded))
@@ -129,10 +133,39 @@ class PasswordHasherTests(unittest.TestCase):
             "$unknown$i=10$c2FsdA$ZGlnZXN0",
             "$scrypt$n=15,r=8,p=1$c2FsdA$ZGlnZXN0",
             "$scrypt$n=1048576,r=64,p=1$c2FsdA$ZGlnZXN0",
+            "$scrypt$n=16384,r=8,p=1000000$c2FsdA$ZGlnZXN0",
             "$pbkdf2-sha256$i=0$c2FsdA$ZGlnZXN0",
+            "$pbkdf2-sha256$i=999999999$c2FsdA$ZGlnZXN0",
         ):
             self.assertFalse(hasher.verify("short-pw", bad))
             self.assertTrue(hasher.needs_rehash(bad))
+
+    def test_scrypt_memory_accounting_and_verification_bounds(self) -> None:
+        # Memory accounting includes p and 256*r overhead, not just 128*N*r.
+        with self.assertRaises(ValueError):
+            PasswordHasher(n=16384, r=8, p=5, max_scrypt_mem=16 * 1024 * 1024)
+
+        tight = PasswordHasher(n=16, r=1, p=1, max_scrypt_mem=64 * 1024, max_scrypt_work=64)
+        valid_small = tight.hash("pw")
+        self.assertTrue(tight.verify("pw", valid_small))
+
+        # Abusive p or iterations or dklen in untrusted PHC strings fail fast before KDF execution.
+        over_work = "$scrypt$n=16,r=1,p=10$c2FsdHNhbHQ$ZGlnZXN0ZGlnZXN0ZGlnZXN0"
+        self.assertFalse(tight.verify("pw", over_work))
+
+        capped_pbkdf2 = PasswordHasher(
+            algorithm="pbkdf2_sha256",
+            iterations=1000,
+            max_pbkdf2_iterations=5000,
+            max_dklen=32,
+        )
+        self.assertFalse(
+            capped_pbkdf2.verify("pw", "$pbkdf2-sha256$i=5001$c2FsdHNhbHQ$ZGlnZXN0ZGlnZXN0ZGlnZXN0")
+        )
+        big_digest = "A" * 88  # 66 raw bytes > max_dklen=32
+        self.assertFalse(
+            capped_pbkdf2.verify("pw", f"$pbkdf2-sha256$i=1000$c2FsdHNhbHQ${big_digest}")
+        )
 
 
 if __name__ == "__main__":

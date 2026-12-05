@@ -36,8 +36,9 @@ def _is_power_of_two(value: int) -> bool:
     return value >= 2 and (value & (value - 1)) == 0
 
 
-def _scrypt_mem_required(n: int, r: int) -> int:
-    return 128 * n * r
+def _scrypt_mem_required(n: int, r: int, p: int) -> int:
+    # OpenSSL EVP_PBE_scrypt allocates V (128*r*n), B (128*r*p), and XY (256*r) plus small overhead.
+    return 128 * r * (n + p + 2) + 4096
 
 
 def _parse_params(raw_params: str) -> dict[str, int]:
@@ -96,16 +97,19 @@ class PasswordHasher:
     """Configurable password hasher emitting versioned PHC-style strings."""
 
     algorithm: PasswordAlgorithm = "scrypt"
-    # scrypt defaults (OWASP baseline: N=16384, r=8, p=1 -> 16 MiB)
+    # scrypt defaults (OWASP Password Storage Cheat Sheet: N=2^14, r=8, p=5 -> 16 MiB)
     n: int = 16384
     r: int = 8
-    p: int = 1
+    p: int = 5
     # pbkdf2-sha256 fallback (OWASP baseline)
     iterations: int = 600_000
     salt_bytes: int = 16
     dklen: int = 32
     max_password_bytes: int = 1024
-    max_scrypt_mem: int = 128 * 1024 * 1024
+    max_scrypt_mem: int = 136 * 1024 * 1024
+    max_scrypt_work: int = 2_097_152
+    max_pbkdf2_iterations: int = 5_000_000
+    max_dklen: int = 128
 
     def __post_init__(self) -> None:
         if self.algorithm not in ("scrypt", "pbkdf2_sha256"):
@@ -118,13 +122,23 @@ class PasswordHasher:
             ("dklen", self.dklen, 16),
             ("max_password_bytes", self.max_password_bytes, 1),
             ("max_scrypt_mem", self.max_scrypt_mem, 32 * 1024),
+            ("max_scrypt_work", self.max_scrypt_work, 16),
+            ("max_pbkdf2_iterations", self.max_pbkdf2_iterations, 1),
+            ("max_dklen", self.max_dklen, 16),
         ):
             if isinstance(val, bool) or not isinstance(val, int) or val < minimum:
                 raise ValueError(f"{name} must be an integer >= {minimum}")
+        if self.dklen > self.max_dklen:
+            raise ValueError("dklen exceeds max_dklen")
         if isinstance(self.n, bool) or not isinstance(self.n, int) or not _is_power_of_two(self.n):
             raise ValueError("n must be a power of 2 >= 2")
-        if self.algorithm == "scrypt" and _scrypt_mem_required(self.n, self.r) > self.max_scrypt_mem:
-            raise ValueError("scrypt memory requirement exceeds max_scrypt_mem")
+        if self.algorithm == "scrypt":
+            if self.n * self.r * self.p > self.max_scrypt_work:
+                raise ValueError("scrypt work (n * r * p) exceeds max_scrypt_work")
+            if _scrypt_mem_required(self.n, self.r, self.p) > self.max_scrypt_mem:
+                raise ValueError("scrypt memory requirement exceeds max_scrypt_mem")
+        elif self.iterations > self.max_pbkdf2_iterations:
+            raise ValueError("iterations exceeds max_pbkdf2_iterations")
 
     def _encode_password(self, password: str | bytes) -> bytes:
         if isinstance(password, str):
@@ -144,14 +158,13 @@ class PasswordHasher:
         pw_bytes = self._encode_password(password)
         salt = secrets.token_bytes(self.salt_bytes)
         if self.algorithm == "scrypt":
-            mem = _scrypt_mem_required(self.n, self.r)
             derived = hashlib.scrypt(
                 pw_bytes,
                 salt=salt,
                 n=self.n,
                 r=self.r,
                 p=self.p,
-                maxmem=max(33_554_432, mem + 1024),
+                maxmem=self.max_scrypt_mem,
                 dklen=self.dklen,
             )
             return f"${_PHC_SCRYPT_ID}$n={self.n},r={self.r},p={self.p}${_phc_b64_encode(salt)}${_phc_b64_encode(derived)}"
@@ -167,12 +180,14 @@ class PasswordHasher:
         except (ValueError, binascii.Error):
             return False
 
+        if len(parsed.salt) > 1024 or len(parsed.digest) > self.max_dklen:
+            return False
+
         if parsed.algorithm == "scrypt":
             n = parsed.params["n"]
             r = parsed.params["r"]
             p = parsed.params["p"]
-            mem = _scrypt_mem_required(n, r)
-            if mem > self.max_scrypt_mem:
+            if n * r * p > self.max_scrypt_work or _scrypt_mem_required(n, r, p) > self.max_scrypt_mem:
                 return False
             try:
                 candidate = hashlib.scrypt(
@@ -181,18 +196,21 @@ class PasswordHasher:
                     n=n,
                     r=r,
                     p=p,
-                    maxmem=max(33_554_432, mem + 1024),
+                    maxmem=self.max_scrypt_mem,
                     dklen=len(parsed.digest),
                 )
             except ValueError:
                 return False
             return constant_time_equal(candidate, parsed.digest)
 
+        iterations = parsed.params["i"]
+        if iterations > self.max_pbkdf2_iterations:
+            return False
         candidate = hashlib.pbkdf2_hmac(
             "sha256",
             pw_bytes,
             parsed.salt,
-            parsed.params["i"],
+            iterations,
             dklen=len(parsed.digest),
         )
         return constant_time_equal(candidate, parsed.digest)

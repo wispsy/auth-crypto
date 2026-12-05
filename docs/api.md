@@ -12,6 +12,7 @@ All public symbols are re-exported from the top-level `auth_crypto` package.
 - `ExpiredTokenError(InvalidTokenError)` — token `exp` or `max_age` exceeded.
 - `NotYetValidError(InvalidTokenError)` — token `nbf` or timestamp is in the future beyond leeway.
 - `UnsupportedAlgorithmError(AuthCryptoError)` — disallowed or unrecognized algorithm.
+- `InvalidAlgorithmError(InvalidTokenError, UnsupportedAlgorithmError)` — token header specifies an algorithm disallowed by the verifier.
 - `PasswordTooLongError(AuthCryptoError)` — password exceeds `PasswordHasher.max_password_bytes`.
 
 ## Key Derivation & Rotation (`auth_crypto.hkdf`)
@@ -25,7 +26,7 @@ All public symbols are re-exported from the top-level `auth_crypto` package.
 
 ## Password Hashing (`auth_crypto.passwords`)
 
-- `PasswordHasher(algorithm="scrypt", n=16384, r=8, p=1, iterations=600_000, salt_bytes=16, dklen=32, max_password_bytes=1024, max_scrypt_mem=134_217_728)`
+- `PasswordHasher(algorithm="scrypt", n=16384, r=8, p=5, iterations=600_000, salt_bytes=16, dklen=32, max_password_bytes=1024, max_scrypt_mem=142_606_336, max_scrypt_work=2_097_152, max_pbkdf2_iterations=5_000_000, max_dklen=128)`
   - `.hash(password: str | bytes) -> str`
   - `.verify(password: str | bytes, encoded: str) -> bool`
   - `.needs_rehash(encoded: str) -> bool`

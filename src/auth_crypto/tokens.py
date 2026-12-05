@@ -17,7 +17,7 @@ from .secrets import constant_time_equal
 class TokenSigner:
     """Signs and verifies compact, timestamped JSON tokens using HKDF + HMAC."""
 
-    secret: bytes
+    secret: bytes = field(repr=False)
     salt: str = "token"
     digest: str = "sha256"
     _signing_key: bytes = field(init=False, repr=False, compare=False)

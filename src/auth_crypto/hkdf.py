@@ -1,7 +1,7 @@
 """RFC 5869 HKDF key derivation and purpose-scoped Keyring."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hmac
 from types import MappingProxyType
 
@@ -67,7 +67,7 @@ class Keyring:
     """Manages an active master secret alongside retired keys for rotation."""
 
     active_id: str
-    keys: Mapping[str, bytes]
+    keys: Mapping[str, bytes] = field(repr=False)
     digest: str = "sha256"
 
     def __post_init__(self) -> None:

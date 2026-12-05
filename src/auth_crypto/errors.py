@@ -33,5 +33,9 @@ class UnsupportedAlgorithmError(AuthCryptoError):
     """Raised when an algorithm is disallowed or unsupported."""
 
 
+class InvalidAlgorithmError(InvalidTokenError, UnsupportedAlgorithmError):
+    """Raised when a token specifies an algorithm disallowed by the verifier."""
+
+
 class PasswordTooLongError(AuthCryptoError):
     """Raised when a password exceeds the configured maximum byte length."""

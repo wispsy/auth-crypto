@@ -4,6 +4,7 @@ from .digest import blake2b_hex, file_digest, sha256_hex
 from .errors import (
     AuthCryptoError,
     ExpiredTokenError,
+    InvalidAlgorithmError,
     InvalidClaimError,
     InvalidKeyError,
     InvalidSignatureError,
@@ -38,6 +39,7 @@ __all__ = [
     "AuthCryptoError",
     "Cipher",
     "ExpiredTokenError",
+    "InvalidAlgorithmError",
     "InvalidClaimError",
     "InvalidKeyError",
     "InvalidSignatureError",

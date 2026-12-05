@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from auth_crypto.errors import (
     ExpiredTokenError,
+    InvalidAlgorithmError,
     InvalidClaimError,
     InvalidKeyError,
     InvalidSignatureError,
@@ -28,6 +29,7 @@ def _b64u(data: bytes) -> str:
 class TokenSignerTests(unittest.TestCase):
     def test_roundtrip_and_domain_separation(self) -> None:
         signer = TokenSigner(b"master-secret", salt="session")
+        self.assertNotIn("master-secret", repr(signer))
         other = TokenSigner(b"master-secret", salt="csrf")
         token = signer.dumps({"uid": "usr_123", "roles": ["admin"]})
         self.assertEqual(signer.loads(token, max_age=60), {"uid": "usr_123", "roles": ["admin"]})
@@ -66,14 +68,14 @@ class JWTTests(unittest.TestCase):
         now = int(time.time())
         token = encode_jwt(
             {"sub": "usr_123", "exp": now + 300, "iss": "wispsy", "aud": ["api", "web"]},
-            ring.derive("jwt"),
+            ring.derive("jwt", length=48),
             alg="HS384",
             kid=ring.active_id,
         )
         self.assertEqual(peek_jwt_header(token), {"alg": "HS384", "typ": "JWT", "kid": "k2"})
         claims = decode_jwt(
             token,
-            ring.resolver("jwt"),
+            ring.resolver("jwt", length=48),
             algorithms=("HS256", "HS384"),
             issuer="wispsy",
             audience="web",
@@ -83,33 +85,83 @@ class JWTTests(unittest.TestCase):
         # Retired key k1 still verifies during rotation window
         old_token = encode_jwt(
             {"sub": "usr_1", "exp": now + 60},
-            ring.derive("jwt", kid="k1"),
+            ring.derive("jwt", kid="k1", length=32),
             kid="k1",
         )
         self.assertEqual(decode_jwt(old_token, ring.resolver("jwt"))["sub"], "usr_1")
 
+    def test_jwt_key_length_and_error_boundary(self) -> None:
+        now = int(time.time())
+        key32 = b"k" * 32
+        key48 = b"k" * 48
+        key64 = b"k" * 64
+
+        with self.assertRaises(InvalidKeyError):
+            encode_jwt({"exp": now + 60}, b"k" * 31, alg="HS256")
+        with self.assertRaises(InvalidKeyError):
+            encode_jwt({"exp": now + 60}, key32, alg="HS384")
+        with self.assertRaises(InvalidKeyError):
+            encode_jwt({"exp": now + 60}, key48, alg="HS512")
+        with self.assertRaises(InvalidKeyError):
+            encode_jwt({"exp": now + 60}, key32, kid="")
+
+        hs256 = encode_jwt({"sub": "1", "exp": now + 60}, key32, alg="HS256", kid="k1")
+        with self.assertRaises(InvalidKeyError):
+            decode_jwt(hs256, b"short")
+
+        # Unknown/missing kid via KeyResolver stays inside InvalidTokenError boundary
+        ring = Keyring(active_id="k1", keys={"k1": key32})
+        unknown_kid = encode_jwt({"sub": "1", "exp": now + 60}, key32, kid="forged")
+        with self.assertRaises(InvalidTokenError):
+            decode_jwt(unknown_kid, ring.resolver("jwt"))
+
+        no_kid = encode_jwt({"sub": "1", "exp": now + 60}, key32)
+        with self.assertRaises(InvalidTokenError):
+            decode_jwt(no_kid, ring.resolver("jwt"))
+
+        # Short key returned by resolver stays inside InvalidTokenError boundary
+        hs512 = encode_jwt({"sub": "1", "exp": now + 60}, key64, alg="HS512", kid="k1")
+        with self.assertRaises(InvalidTokenError):
+            decode_jwt(hs512, lambda _kid: key32, algorithms=("HS512",))
+
+        # Malformed signature segment must fail before invoking KeyResolver
+        called = False
+
+        def failing_resolver(_kid: str | None) -> bytes:
+            nonlocal called
+            called = True
+            return key32
+
+        header_seg, payload_seg, _ = hs256.split(".")
+        with self.assertRaises(InvalidTokenError):
+            decode_jwt(f"{header_seg}.{payload_seg}.bad===", failing_resolver)
+        self.assertFalse(called)
+
     def test_jwt_rejects_alg_none_disallowed_alg_and_crit(self) -> None:
         now = int(time.time())
-        key = b"super-secret-key"
+        key32 = b"super-secret-key-at-least-32-bytes"
+        key64 = b"super-secret-key-" * 4
         none_hdr = _b64u(json.dumps({"alg": "none", "typ": "JWT"}).encode())
         payload = _b64u(json.dumps({"sub": "1", "exp": now + 60}).encode())
         none_token = f"{none_hdr}.{payload}."
-        with self.assertRaises(UnsupportedAlgorithmError):
-            decode_jwt(none_token, key)
+        with self.assertRaises(InvalidTokenError):
+            decode_jwt(none_token, key32)
+        with self.assertRaises(InvalidAlgorithmError):
+            decode_jwt(none_token, key32)
 
-        hs512 = encode_jwt({"sub": "1", "exp": now + 60}, key, alg="HS512")
-        with self.assertRaises(UnsupportedAlgorithmError):
-            decode_jwt(hs512, key, algorithms=("HS256",))
+        hs512 = encode_jwt({"sub": "1", "exp": now + 60}, key64, alg="HS512")
+        with self.assertRaises(InvalidTokenError):
+            decode_jwt(hs512, key64, algorithms=("HS256",))
 
         crit_hdr = _b64u(json.dumps({"alg": "HS256", "crit": ["exp"]}).encode())
         with self.assertRaises(InvalidTokenError):
-            decode_jwt(f"{crit_hdr}.{payload}.sig", key)
+            decode_jwt(f"{crit_hdr}.{payload}.sig", key32)
 
         with self.assertRaises(UnsupportedAlgorithmError):
-            decode_jwt(hs512, key, algorithms=())
+            decode_jwt(hs512, key64, algorithms=())
 
     def test_jwt_claims_validation(self) -> None:
-        key = b"super-secret-key"
+        key = b"super-secret-key-at-least-32-bytes"
         now = 1_700_000_000
         with patch("auth_crypto.jwt.time.time", return_value=now):
             expired = encode_jwt({"exp": now}, key)
