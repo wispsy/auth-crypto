@@ -1,30 +1,39 @@
-# auth-crypto
+<table>
+  <tr>
+    <td valign="middle">
+      <img src="docs/assets/auth-crypto-avatar.png" width="75" alt="auth-crypto mark" />
+    </td>
+    <td valign="middle">
+      <h1>auth-crypto</h1>
+      <a href="docs/native-toolchain.md"><img src="https://img.shields.io/badge/CI%20%F0%9F%8D%91-manual-lightgrey" alt="CI 🍑: manual" /></a>
+      <a href="https://pypi.org/project/auth-crypto/"><img src="https://img.shields.io/pypi/v/auth-crypto" alt="PyPI version" /></a>
+      <a href="#quickstart"><img src="https://img.shields.io/badge/Python-3.14%2B-blue" alt="Python 3.14+" /></a>
+    </td>
+  </tr>
+</table>
 
 Zero-dependency authentication and integrity primitives for Python 3.14+, built solely on the Python standard library (`hashlib`, `hmac`, `secrets`).
 
-## Scope
+## Quickstart
 
-`auth-crypto` provides low-level, composable primitives for services, CLIs, and web applications without requiring C or Rust extensions:
-
-- **Key derivation (`hkdf`):** RFC 5869 HKDF (`hkdf_extract`, `hkdf_expand`, `derive_key`) and immutable `Keyring` key rotation with purpose separation.
-- **Password hashing (`passwords`):** `PasswordHasher` defaulting to `hashlib.scrypt` with `pbkdf2_sha256` support, PHC-formatted strings, password byte-length caps, and `needs_rehash`.
-- **JWT (`jwt`):** `HS256`, `HS384`, and `HS512` encode/decode with mandatory `algorithms` allowlists, `kid` key-resolver callbacks, `crit` header rejection, and claim checks (`exp`, `nbf`, `iat`, `iss`, `aud`).
-- **Signed tokens (`tokens`):** Compact, timestamped URL-safe HMAC payloads (`TokenSigner`) for session cookies, CSRF tokens, and magic links.
-- **Webhook signing (`webhooks`):** Canonical HMAC-SHA256 signing and replay-window verification with rotated-secret support and optional HTTP `method`/`path` context binding.
-- **Secrets & digests (`secrets`, `digest`):** Constant-time equality, CSPRNG bytes/tokens, prefixed API keys with SHA-256 storage digests, and streaming file/byte digests (`sha256_hex`, `blake2b_hex`, `file_digest`).
-- **Extension protocols (`protocols`):** `Signer`, `Cipher`, and `KeyResolver` protocols for optional higher-level backends.
-
-## Installation
-
-```bash
-uv add auth-crypto
+```sh
+python -m pip install auth-crypto
 ```
 
-## Quick Start
+Or in an existing evok project:
+
+```sh
+ev add auth-crypto
+ev install
+```
 
 ```python
 import time
 import auth_crypto
+
+# Generate example keys. Load persistent keys from your secret store in an app.
+old_master_secret = auth_crypto.random_bytes(32)
+new_master_secret = auth_crypto.random_bytes(32)
 
 # 1. Single master secret -> purpose-scoped subkeys
 ring = auth_crypto.Keyring(
@@ -38,7 +47,7 @@ token = auth_crypto.encode_jwt(
     ring.derive("jwt"),
     kid=ring.active_id,
 )
-claims = auth_crypto.decode_jwt(token, ring.resolver("jwt"))
+claims = auth_crypto.decode_jwt(token, ring.resolver("jwt"), algorithms=["HS256"])
 
 # 3. Password hashing (scrypt PHC strings)
 encoded = auth_crypto.hash_password("correct-horse-battery-staple")
@@ -60,11 +69,23 @@ header = auth_crypto.sign_webhook(
 assert auth_crypto.verify_webhook(
     b'{"event":"invoice.paid"}',
     header,
-    [webhook_secret, old_webhook_secret],
+    [webhook_secret, ring.derive("webhook", kid="k1")],
     method="POST",
     path="/webhooks/billing",
 )
 ```
+
+## Scope
+
+`auth-crypto` provides low-level, composable primitives for services, CLIs, and web applications without requiring C or Rust extensions:
+
+- **Key derivation (`hkdf`):** RFC 5869 HKDF (`hkdf_extract`, `hkdf_expand`, `derive_key`) and immutable `Keyring` key rotation with purpose separation.
+- **Password hashing (`passwords`):** `PasswordHasher` defaulting to `hashlib.scrypt` with `pbkdf2_sha256` support, PHC-formatted strings, password byte-length caps, and `needs_rehash`.
+- **JWT (`jwt`):** `HS256`, `HS384`, and `HS512` encode/decode with mandatory `algorithms` allowlists, `kid` key-resolver callbacks, `crit` header rejection, and claim checks (`exp`, `nbf`, `iat`, `iss`, `aud`).
+- **Signed tokens (`tokens`):** Compact, timestamped URL-safe HMAC payloads (`TokenSigner`) for session cookies, CSRF tokens, and magic links.
+- **Webhook signing (`webhooks`):** Canonical HMAC-SHA256 signing and replay-window verification with rotated-secret support and optional HTTP `method`/`path` context binding.
+- **Secrets & digests (`secrets`, `digest`):** Constant-time equality, CSPRNG bytes/tokens, prefixed API keys with SHA-256 storage digests, and streaming file/byte digests (`sha256_hex`, `blake2b_hex`, `file_digest`).
+- **Extension protocols (`protocols`):** `Signer`, `Cipher`, and `KeyResolver` protocols for optional higher-level backends.
 
 ## Documentation
 
@@ -72,11 +93,4 @@ assert auth_crypto.verify_webhook(
 - [Security Reporting](SECURITY.md)
 - [Changelog](CHANGELOG.md)
 
-## Verification
-
-```bash
-uv run --locked python -W error -m compileall -q src tests scripts
-uv run --locked python -W error -m unittest discover -s tests -v
-uv build
-uv run --locked python scripts/check_distributions.py
-```
+For local verification and hosted dispatch, see [the CI guide](docs/native-toolchain.md).

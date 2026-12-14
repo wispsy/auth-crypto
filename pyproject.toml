@@ -2,7 +2,7 @@
 name = "auth-crypto"
 version = "0.1.0"
 description = "Zero-dependency authentication and integrity primitives for Python."
-readme = "README.md"
+readme = "README-pypi.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [
@@ -10,15 +10,23 @@ authors = [
 ]
 requires-python = ">=3.14"
 dependencies = []
+keywords = ["authentication", "hmac", "jwt", "hkdf", "password-hashing", "webhook-signing"]
+classifiers = ["Programming Language :: Python :: 3.14", "Typing :: Typed"]
 
 [build-system]
-requires = ["uv_build>=0.13.9,<0.14.0"]
-build-backend = "uv_build"
+requires = ["evok-build==0.1.1"]
+build-backend = "evok_build.backend"
 
 [project.urls]
 Repository = "https://github.com/wispsy/auth-crypto"
 Issues = "https://github.com/wispsy/auth-crypto/issues"
 Documentation = "https://github.com/wispsy/auth-crypto/tree/main/docs"
 
-[tool.uv.build-backend]
-source-include = ["tests/**", "docs/**", "scripts/**", "CHANGELOG.md", "SECURITY.md"]
+[tool.evok-build]
+source-include = ["tests/**", "docs/**", "scripts/**", "CHANGELOG.md", "SECURITY.md", "README.md"]
+
+[tool.evok.workspace]
+members = []
+
+[dependency-groups]
+native = ["peaches==0.7.0"]
