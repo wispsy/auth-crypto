@@ -38,7 +38,7 @@ def metadata(raw, project):
     assert not message.get_all("Requires-Dist"), "Runtime dependencies are forbidden."
     body = message.get_payload(decode=True).decode("utf-8").strip()
     assert body == (ROOT / project["readme"]).read_text().strip()
-    assert all(link.startswith("https://github.com/wispsy/auth-crypto")
+    assert all(link.startswith(("https://github.com/wispsy/auth-crypto", "https://github.com/wispsy/evok"))
                for link in re.findall(r"\]\(([^)]+)\)", body))
 
 

@@ -33,7 +33,7 @@ from .secrets import (
 from .tokens import TokenSigner
 from .webhooks import sign_webhook, verify_webhook
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = [
     "AuthCryptoError",

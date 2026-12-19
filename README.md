@@ -1,13 +1,13 @@
 <table>
   <tr>
     <td valign="middle">
-      <img src="docs/assets/auth-crypto-avatar.png" width="75" alt="auth-crypto mark" />
+      <img src="https://raw.githubusercontent.com/wispsy/auth-crypto/main/docs/assets/auth-crypto-avatar.png" width="75" alt="auth-crypto mark" />
     </td>
     <td valign="middle">
       <h1>auth-crypto</h1>
-      <a href="docs/native-toolchain.md"><img src="https://img.shields.io/badge/CI%20%F0%9F%8D%91-manual-lightgrey" alt="CI 🍑: manual" /></a>
-      <a href="https://pypi.org/project/auth-crypto/"><img src="https://img.shields.io/pypi/v/auth-crypto" alt="PyPI version" /></a>
-      <a href="#quickstart"><img src="https://img.shields.io/badge/Python-3.14%2B-blue" alt="Python 3.14+" /></a>
+      <a href="https://github.com/wispsy/auth-crypto/actions/workflows/checks.yaml"><img src="https://img.shields.io/badge/CI%20%F0%9F%8D%91-private-blue" alt="CI 🍑 | private" /></a>
+      <a href="https://pypi.org/project/auth-crypto/"><img src="https://img.shields.io/pypi/v/auth-crypto" alt="pypi | version" /></a>
+      <a href="#quickstart"><img src="https://img.shields.io/badge/python-3.14%2B-blue" alt="python | 3.14+" /></a>
     </td>
   </tr>
 </table>
@@ -20,7 +20,7 @@ Zero-dependency authentication and integrity primitives for Python 3.14+, built 
 python -m pip install auth-crypto
 ```
 
-Or in an existing evok project:
+Or in a compatible [Evok](https://github.com/wispsy/evok) project:
 
 ```sh
 ev add auth-crypto
@@ -89,8 +89,8 @@ assert auth_crypto.verify_webhook(
 
 ## Documentation
 
-- [API Reference](docs/api.md)
-- [Security Reporting](SECURITY.md)
-- [Changelog](CHANGELOG.md)
+- [API Reference](https://github.com/wispsy/auth-crypto/blob/main/docs/api.md)
+- [Security Reporting](https://github.com/wispsy/auth-crypto/blob/main/SECURITY.md)
+- [Changelog](https://github.com/wispsy/auth-crypto/blob/main/CHANGELOG.md)
 
-For local verification and hosted dispatch, see [the CI guide](docs/native-toolchain.md).
+For local verification and hosted dispatch, see [the CI guide](https://github.com/wispsy/auth-crypto/blob/main/docs/native-toolchain.md).
